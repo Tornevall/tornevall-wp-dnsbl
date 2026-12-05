@@ -4,6 +4,10 @@ All notable changes to the DNSBL plugin should be documented in this file.
 
 ## Unreleased
 
+### Maintenance
+- Run the stable-line standalone deprecated-flag regression separately from the production plugin scan; exclude development-only test harnesses and prevent direct web execution. [#63](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/63)
+- Configure daily Actions updates on 3.1 and grouped default-branch security updates. Security fixes proposed on master must be reviewed and carried back to 3.1 before subsequent forward synchronization. Add private vulnerability reporting guidance. [#63](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/63)
+
 ### Added
 - Added the optional server-side `tornevall_dnsbl_managed_api_token` filter so a separate WordPress integration can provide a site-specific DNSBL credential without duplicating DNSBL functionality.
 - Added handling for both empty and previously nonexistent legacy Tools-token options, so fresh installations can consume a managed credential as the final fallback.
