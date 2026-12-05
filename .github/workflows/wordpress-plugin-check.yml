@@ -28,13 +28,22 @@ jobs:
       - name: Check out plugin
         uses: actions/checkout@v4
 
+      - name: Run stable-line deprecated flag regression
+        if: ${{ github.base_ref != '3.2' && github.ref_name != '3.2' }}
+        run: |
+          if [ -f tests/runtime-deprecated-flag-guard.php ]; then
+            php tests/runtime-deprecated-flag-guard.php
+          fi
+
       - name: Run WordPress Plugin Check
         uses: wordpress/plugin-check-action@v1
         with:
           build-dir: './'
           slug: tornevall-networks-dnsbl-implementation
           exclude-files: '.gitignore'
-          exclude-directories: '.github'
+          # Repository test harnesses are executed by php-checks.yml and are not
+          # part of the WordPress plugin distribution.
+          exclude-directories: '.github,tests'
           # Existing 3.1 baseline debt is tracked in #46. Keep these waivers narrow:
           # any new Plugin Check error code still fails CI and these should be removed
           # individually as the historical findings are corrected.

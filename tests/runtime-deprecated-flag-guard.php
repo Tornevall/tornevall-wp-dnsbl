@@ -1,6 +1,10 @@
 <?php
 
 namespace Tornevall\Networks\DNSBL {
+    if (PHP_SAPI !== 'cli') {
+        exit;
+    }
+
     class Plugin
     {
         public static function normalizeSelectedFlags($selected): array
