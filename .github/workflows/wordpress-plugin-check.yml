@@ -28,13 +28,23 @@ jobs:
       - name: Check out plugin
         uses: actions/checkout@v4
 
+      - name: Set up PHP for standalone tests
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - name: Run the standalone flag regression test
+        run: php tests/runtime-deprecated-flag-guard.php
+
       - name: Run WordPress Plugin Check
         uses: wordpress/plugin-check-action@v1
         with:
           build-dir: './'
           slug: tornevall-networks-dnsbl-implementation
           exclude-files: '.gitignore'
-          exclude-directories: '.github'
+          # The published plugin excludes these CLI-only regression tests.
+          exclude-directories: '.github,tests'
           # Existing 3.1 baseline debt is tracked in #46. Keep these waivers narrow:
           # any new Plugin Check error code still fails CI and these should be removed
           # individually as the historical findings are corrected.
