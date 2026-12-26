@@ -1031,19 +1031,19 @@ class Admin
                         <?php self::renderCheckboxRow(
                                 'tornevall_dnsbl_auto_report_spam',
                                 __('Report verified Akismet spam verdicts', 'tornevall-networks-dnsbl-implementation'),
-                                __('Queue web-abuse bit 64 only for saved comments with a fresh positive Akismet verdict. A DNSBL hit alone never triggers a report.', 'tornevall-networks-dnsbl-implementation'),
+                                __('Check reporting eligibility for saved comments with a fresh positive Akismet verdict. New writes are paused until atomic server-side delivery is supported. A DNSBL hit alone never triggers a report.', 'tornevall-networks-dnsbl-implementation'),
                                 $autoReportSpam
                         );
                         self::renderCheckboxRow(
                                 'tornevall_dnsbl_report_manual_spam',
                                 __('Report native WordPress spam moderation actions', 'tornevall-networks-dnsbl-implementation'),
-                                __('Queue public commenter IPs when an authorized moderator explicitly marks a comment as spam through the WordPress comments screen. Akismet is not required.', 'tornevall-networks-dnsbl-implementation'),
+                                __('Check reporting eligibility when an authorized moderator explicitly marks a comment as spam through the WordPress comments screen. Akismet is not required. New writes are paused.', 'tornevall-networks-dnsbl-implementation'),
                                 get_option('tornevall_dnsbl_report_manual_spam', '0') === '1'
                         );
                         self::renderCheckboxRow(
                                 'tornevall_dnsbl_explicit_comment_reports',
                                 __('Enable explicit DNSBL comment report actions', 'tornevall-networks-dnsbl-implementation'),
-                                __('Allow authorized moderators to report already-spam comments individually or in a bounded bulk action, without changing their status. Pending reports are checked without resending.', 'tornevall-networks-dnsbl-implementation'),
+                                __('Allow authorized moderators to check already-spam comments individually or in a bounded bulk action, without changing their status. No new reports are sent until atomic delivery is supported.', 'tornevall-networks-dnsbl-implementation'),
                                 CommentSpamReporter::explicitReportsEnabled()
                         );
                         self::renderCheckboxRow(
