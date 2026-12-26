@@ -72,10 +72,7 @@ class Plugin
         add_filter('wpmu_validate_user_signup', [self::class, 'validateMultisiteUserSignup']);
         add_filter('wpmu_validate_blog_signup', [self::class, 'validateMultisiteBlogSignup']);
 
-        // Auto-report spam: hook into Akismet spam transition if write token is configured.
-        if (self::writeTokenSet() && self::autoReportSpamEnabled()) {
-            add_action('transition_comment_status', [self::class, 'handleCommentStatusTransition'], 10, 3);
-        }
+        CommentSpamReporter::registerHooks();
     }
 
     /**
@@ -163,6 +160,8 @@ class Plugin
                 'tornevall_dnsbl_write_token' => '',
                 'tornevall_dnsbl_removal_token' => '', // legacy alias – migrated to write_token
                 'tornevall_dnsbl_auto_report_spam' => '0',
+                'tornevall_dnsbl_report_manual_spam' => '0',
+                'tornevall_dnsbl_confirm_spam_origin' => '0',
                 'tornevall_dnsbl_comment_turnstile_enabled' => '0',
                 'tornevall_dnsbl_comment_turnstile_site_key' => '',
                 'tornevall_dnsbl_comment_turnstile_secret_key' => '',
@@ -3211,30 +3210,12 @@ class Plugin
     }
 
     /**
-     * Handle comment status transitions (e.g., Akismet marking comments as spam).
-     * When a comment transitions to spam and auto-report is enabled, queue the
-     * commenter's IP for DNSBL listing.
-     *
-     * Bitmask used: 64 = IP_ABUSE_NO_SMTP (generic spam/abuse indicator).
+     * Retain the public callback for integrations using the previous method.
+     * Only explicitly verified native moderation actions may reach it.
      */
     public static function handleCommentStatusTransition(string $newStatus, string $oldStatus, \WP_Comment $comment): void
     {
-        // Only interested in transitions TO spam
-        if ($newStatus !== 'spam' || $oldStatus === 'spam') {
-            return;
-        }
-
-        if (!self::autoReportSpamEnabled()) {
-            return;
-        }
-
-        $ip = isset($comment->comment_author_IP) ? sanitize_text_field($comment->comment_author_IP) : '';
-        if (!$ip || !filter_var($ip, FILTER_VALIDATE_IP)) {
-            return;
-        }
-
-        // Queue the IP for listing with bitmask 64 (IP_ABUSE_NO_SMTP)
-        WriteQueue::getInstance()->queueAdd($ip, 64, 'dnsbl');
+        CommentSpamReporter::handleStatusTransition($newStatus, $oldStatus, $comment);
     }
 
     public static function handleFrontendDryRunToggle(): void

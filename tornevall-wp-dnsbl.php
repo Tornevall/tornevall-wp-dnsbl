@@ -31,6 +31,7 @@ foreach ([
     'includes/class-dnsbl-admin.php',
     'includes/class-dnsbl-api-client.php',
     'includes/class-dnsbl-write-queue.php',
+    'includes/class-dnsbl-comment-spam-reporter.php',
     'includes/class-dnsbl-integration.php',
     'includes/class-dnsbl-managed-tools-token.php',
     'includes/class-dnsbl-tools-pairing.php',

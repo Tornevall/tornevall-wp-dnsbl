@@ -91,6 +91,16 @@ Current admin features include:
 - dashboard/settings warnings when the current token cannot offer live removals yet
 - built-in removal-page template plus shortcode-based custom page support
 
+### Opt-in comment spam reporting
+
+Verified Akismet spam results and explicit native WordPress comment moderation are separate opt-ins. Before either is enabled, confirm that WordPress stores the real commenter IP and that proxy, server and administrator networks are whitelisted. Existing installations must explicitly confirm their IP origin configuration. The plugin checks the loaded Akismet integration and configured key per site, accepts only new positive verdict history from stored spam comments, and ignores Akismet test mode, discarded comments and generic DNSBL-only spam states.
+
+The integration was source-checked against Akismet 5.7.2 and 5.7.3a16 initial, direct and cron recheck paths. Unknown history event types, unverified webhook paths and externally imported verdict metadata are not automatic reporting sources.
+
+An authorized moderator can separately opt in to reporting normal row or bulk Mark as spam actions without Akismet. The plugin skips protected, known proxy, non-global and whitelisted addresses; a historical stored IP cannot independently establish whether it was a proxy, which is why the operator must confirm their site configuration. It never delists a shared address simply because a comment is unspammed. Only the stored IP and web-abuse classification are sent through the DNSBL queue, without comment contents or commenter personal fields.
+
+The configured token must be active with add permission. Existing standard DNSBL masks are checked before enqueueing; repeated decisions for a recently queued address are temporarily suppressed without claiming delivery. The requested mask includes the known existing flags, and ambiguous/mixed fraud and commerce publication scope is skipped. The current Tools lookup does not distinguish every DNS lookup failure from absence, and its upgrade-only guard is numerical rather than an atomic bitwise union; do not treat these checks as a complete server-side preservation guarantee. Lookup work is bounded per request; the settings page displays the last decision and a queued report is explicitly unconfirmed, not successful delivery. Reliable per-item outcomes, atomic server-side flag preservation, authoritative lookup failure distinction, durable retries and explicit reporting of already-spam comments remain follow-ups ([#68](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/68) and [#67](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/67)).
+
 ## Installation
 
 1. Upload the plugin archive to `/wp-content/plugins/`.
