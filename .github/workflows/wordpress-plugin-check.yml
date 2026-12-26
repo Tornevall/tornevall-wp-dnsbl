@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Check out plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up PHP for standalone tests
         if: ${{ github.base_ref != '3.2' && github.ref_name != '3.2' }}
