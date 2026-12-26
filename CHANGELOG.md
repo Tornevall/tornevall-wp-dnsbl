@@ -9,6 +9,7 @@ All notable changes to the DNSBL plugin should be documented in this file.
 - Configure daily Actions updates on 3.1 and grouped default-branch security updates. Security fixes proposed on master must be reviewed and carried back to 3.1 before subsequent forward synchronization. Add private vulnerability reporting guidance. [#63](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/63)
 
 ### Added
+- Add separately opted-in explicit DNSBL report actions for saved spam comments, bounded bulk selection, conservative pending reconciliation, per-comment statuses, and a cache-only comment reputation column. [#67](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/67)
 - Added the optional server-side `tornevall_dnsbl_managed_api_token` filter so a separate WordPress integration can provide a site-specific DNSBL credential without duplicating DNSBL functionality.
 - Added handling for both empty and previously nonexistent legacy Tools-token options, so fresh installations can consume a managed credential as the final fallback.
 
