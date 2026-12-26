@@ -207,6 +207,7 @@ class Admin
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_auto_report_spam', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_report_manual_spam', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_confirm_spam_origin', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
+        register_setting('dnsblOptions-group', 'tornevall_dnsbl_enable_atomic_comment_reports', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_explicit_comment_reports', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_warnings', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_turnstile_enabled', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
@@ -1031,20 +1032,26 @@ class Admin
                         <?php self::renderCheckboxRow(
                                 'tornevall_dnsbl_auto_report_spam',
                                 __('Report verified Akismet spam verdicts', 'tornevall-networks-dnsbl-implementation'),
-                                __('Queue web-abuse bit 64 only for saved comments with a fresh positive Akismet verdict. A DNSBL hit alone never triggers a report.', 'tornevall-networks-dnsbl-implementation'),
+                                __('Check reporting eligibility for saved comments with a fresh positive Akismet verdict. New writes require the separately enabled atomic delivery setting and verified server capability. A DNSBL hit alone never triggers a report.', 'tornevall-networks-dnsbl-implementation'),
                                 $autoReportSpam
                         );
                         self::renderCheckboxRow(
                                 'tornevall_dnsbl_report_manual_spam',
                                 __('Report native WordPress spam moderation actions', 'tornevall-networks-dnsbl-implementation'),
-                                __('Queue public commenter IPs when an authorized moderator explicitly marks a comment as spam through the WordPress comments screen. Akismet is not required.', 'tornevall-networks-dnsbl-implementation'),
+                                __('Check reporting eligibility when an authorized moderator explicitly marks a comment as spam through the WordPress comments screen. Akismet is not required. New writes require atomic delivery.', 'tornevall-networks-dnsbl-implementation'),
                                 get_option('tornevall_dnsbl_report_manual_spam', '0') === '1'
                         );
                         self::renderCheckboxRow(
                                 'tornevall_dnsbl_explicit_comment_reports',
                                 __('Enable explicit DNSBL comment report actions', 'tornevall-networks-dnsbl-implementation'),
-                                __('Allow authorized moderators to report already-spam comments individually or in a bounded bulk action, without changing their status. Pending reports are checked without resending.', 'tornevall-networks-dnsbl-implementation'),
+                                __('Allow authorized moderators to check already-spam comments individually or in a bounded bulk action, without changing their status. New writes require the separately enabled atomic delivery setting and verified server capability.', 'tornevall-networks-dnsbl-implementation'),
                                 CommentSpamReporter::explicitReportsEnabled()
+                        );
+                        self::renderCheckboxRow(
+                                'tornevall_dnsbl_enable_atomic_comment_reports',
+                                __('Enable atomic DNSBL comment delivery', 'tornevall-networks-dnsbl-implementation'),
+                                __('Disabled by default. Enable only after the backend atomic capability is available and verified. New reporting uses stable per-address request IDs; only definitive retryable failures may be retried explicitly after backoff. Unknown delivery is never resent.', 'tornevall-networks-dnsbl-implementation'),
+                                CommentSpamReporter::atomicDeliveryEnabled()
                         );
                         self::renderCheckboxRow(
                                 'tornevall_dnsbl_comment_warnings',

@@ -78,10 +78,56 @@ class ApiClient
     }
 
     /**
+     * Negotiate only the published conditional single-IP contract. Legacy
+     * ADD support or an incomplete capability reply is not sufficient.
+     */
+    public static function supportsAtomicFlagMerge(array $permissions): bool
+    {
+        $token = $permissions['token'] ?? null;
+        return ($permissions['status'] ?? null) === 200
+            && ($permissions['body']['ok'] ?? null) === true
+            && ($permissions['is_active'] ?? null) === true
+            && ($permissions['can_add'] ?? null) === true
+            && is_array($token)
+            && ($token['can_add'] ?? null) === true
+            && ($token['supports_atomic_flag_merge'] ?? null) === true
+            && ($token['atomic_flag_merge_mode'] ?? null) === 'merge_flags'
+            && ($token['atomic_flag_merge_bulk'] ?? null) === false
+            && ($token['atomic_flag_merge_request_id_required'] ?? null) === true;
+    }
+
+    /**
+     * Conditional web-abuse flag merge only. No site metadata or TXT notes.
+     * Caller MUST persist the request ID before sending and classify the
+     * actual outcome; a transport 2xx alone is not delivery confirmation.
+     */
+    public function matchesConfiguredEndpoint(): bool
+    {
+        return hash_equals($this->writeToken, Plugin::apiToken())
+            && $this->baseUrl === untrailingslashit(Plugin::toolsBaseUrl());
+    }
+
+    public function mergeCommentAbuseFlag(string $ip, string $requestId, array $permissions): array
+    {
+        if (!$this->matchesConfiguredEndpoint() || !self::supportsAtomicFlagMerge($permissions)
+            || !preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $requestId)) {
+            return ['ok' => false, 'status' => 0, 'body' => [], 'error' => 'Atomic capability or request ID unavailable'];
+        }
+        return $this->apiRequest('/api/dnsbl/records/add', [
+            'mutation_mode' => 'merge_flags',
+            'ip' => $ip,
+            'bitmask' => 64,
+            'publication_type' => 'dnsbl',
+            'ttl' => 300,
+            'dry_run' => false,
+        ], 8, false, $requestId);
+    }
+
+    /**
      * @param array<string,mixed> $payload
      * @return array{ok:bool, status:int, body:array, error:string|null}
      */
-    private function apiRequest(string $path, array $payload, ?int $timeout = null, bool $includeSiteSource = true): array
+    private function apiRequest(string $path, array $payload, ?int $timeout = null, bool $includeSiteSource = true, string $requestId = ''): array
     {
         $url = $this->baseUrl . $path;
         $timeoutSeconds = $timeout !== null ? max(1, (int)$timeout) : $this->timeout;
@@ -100,6 +146,12 @@ class ApiClient
             'body' => wp_json_encode($payload),
         ];
 
+        if ($requestId !== '') {
+            $args['headers']['X-Request-ID'] = $requestId;
+        }
+        if ($requestId !== '' || !empty($payload['strict_authoritative'])) {
+            $args['redirection'] = 0;
+        }
         $response = wp_remote_request($url, $args);
 
         if (is_wp_error($response)) {
@@ -391,9 +443,9 @@ class ApiClient
     /**
      * @return array{ok:bool,status:int,body:array,token:array,message:string,error:string,has_token:bool,is_active:bool,can_add:bool,can_delete:bool,can_update:bool,can_cidr_delete:bool,delete_guardrails:array<string,mixed>}
      */
-    public function getTokenPermissionSummary(): array
+    public function getTokenPermissionSummary(?int $timeout = null): array
     {
-        return self::normalizeTokenInfoResult($this->getTokenInfo(), $this->writeToken !== '');
+        return self::normalizeTokenInfoResult($this->getTokenInfo($timeout), $this->writeToken !== '');
     }
 
     /**
@@ -484,19 +536,22 @@ class ApiClient
      *
      * @return array{ok:bool, status:int, body:array, error:string|null}
      */
-    public function getTokenInfo(): array
+    public function getTokenInfo(?int $timeout = null): array
     {
         $url = $this->baseUrl . '/api/dnsbl/token/info';
 
         $args = [
             'method' => 'GET',
-            'timeout' => $this->timeout,
+            'timeout' => $timeout !== null ? max(1, $timeout) : $this->timeout,
             'headers' => [
                 'Accept' => 'application/json',
                 'X-Dnsbl-Token' => $this->writeToken,
             ],
         ];
 
+        if ($timeout !== null) {
+            $args['redirection'] = 0;
+        }
         $response = wp_remote_request($url, $args);
 
         if (is_wp_error($response)) {
@@ -543,11 +598,14 @@ class ApiClient
     public function checkIp(string $ip, array $options = []): array
     {
         $payload = ['ip' => $ip];
-        if (!empty($options['authoritative'])) {
+        if (!empty($options['strict_authoritative'])) {
+            $payload['strict_authoritative'] = true;
+        } elseif (!empty($options['authoritative'])) {
             $payload['authoritative'] = true;
         }
 
-        return $this->apiRequest('/api/dnsbl/check-ip', $payload, $this->checkTimeout, empty($options['omit_site_source']));
+        $timeout = isset($options['timeout']) ? min($this->checkTimeout, max(1, (int)$options['timeout'])) : $this->checkTimeout;
+        return $this->apiRequest('/api/dnsbl/check-ip', $payload, $timeout, empty($options['omit_site_source']));
     }
 }
 
