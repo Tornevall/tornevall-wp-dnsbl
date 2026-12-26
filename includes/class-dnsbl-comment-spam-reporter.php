@@ -20,6 +20,8 @@ class CommentSpamReporter
     private const UNSAFE_ORIGIN_META = '_tornevall_dnsbl_spam_unsafe_origin';
     private const LAST_STATUS_OPTION = 'tornevall_dnsbl_spam_report_last_state';
     private const MAX_LOOKUPS = 20;
+    private const MAX_DELIVERY_ATTEMPTS = 3;
+    private const DELIVERY_SECRET_OPTION = 'tornevall_dnsbl_comment_delivery_key';
     private const MAX_LOOKUP_SECONDS = 8;
     private const MAX_EXPLICIT_COMMENTS = 50;
     private const EXPLICIT_ACTION = 'tornevall_dnsbl_report_comment';
@@ -71,7 +73,7 @@ class CommentSpamReporter
     private static function sourceEnabled(string $source): bool
     {
         if (!self::siteContextSupported() || !self::originConfirmed() || !Plugin::writeTokenSet()
-            || Plugin::isDevModeEnabled() || Plugin::isFrontendDryRunEnabled() || ($source === 'explicit_moderator' && Plugin::isToolsDevMode())) {
+            || Plugin::isDevModeEnabled() || Plugin::isFrontendDryRunEnabled() || Plugin::isToolsDevMode()) {
             return false;
         }
 
@@ -354,7 +356,7 @@ class CommentSpamReporter
                     $originalSource = $record['source'];
                 }
             }
-            if ($previous === 'already_classified' || ($pending && !$explicit)) {
+            if (in_array($previous, ['already_classified', 'atomic_applied', 'atomic_already_present', 'atomic_previously_applied'], true) || ($pending && !$explicit)) {
                 $decisions[$id] = $previous;
                 continue;
             }
@@ -386,8 +388,11 @@ class CommentSpamReporter
             }
 
             if ($permissions === null) {
-                $permissions = Plugin::getWritePermissionSummary();
                 $client = ApiClient::fromPluginOptions();
+                // A fresh capability response is needed before any conditional
+                // mutation; a cached legacy/old-capability response is unsafe.
+                $permissions = self::atomicDeliveryEnabled() && $client
+                    ? $client->getTokenPermissionSummary(8) : Plugin::getWritePermissionSummary();
             }
             if (!$client || empty($permissions['is_active']) || empty($permissions['can_add'])) {
                 if (!$pending) {
@@ -408,15 +413,14 @@ class CommentSpamReporter
             ++$lookups;
             // Require explicit strict-response evidence. A legacy server may
             // ignore the new request parameter and return ordinary lookup data.
-            $check = $client->checkIp($ip, ['strict_authoritative' => true, 'omit_site_source' => true]);
+            $check = $client->checkIp($ip, ['strict_authoritative' => true, 'omit_site_source' => true, 'timeout' => 8]);
             $current = self::currentDnsblMask($check, $ip);
             if ($current !== null && ($current & Integration::DEFAULT_WEB_ABUSE_BITMASK) !== 0) {
                 $state = 'already_classified';
             } elseif ($pending) {
-                // Publication is unconfirmed. Absence or an ambiguous lookup
-                // cannot prove delivery failed. Do not retry until #68 can
-                // reconcile an authoritative failed outcome.
-                $state = 'queued_unconfirmed';
+                // Absence or an ambiguous lookup cannot prove delivery failed.
+                // A previously uncertain mutation is never reissued.
+                $state = $previous;
             } elseif ($current === null) {
                 $state = 'lookup_unavailable';
             } elseif (($current & (4 | 8)) !== 0) {
@@ -424,18 +428,197 @@ class CommentSpamReporter
                 // Do not widen unrelated publication scope through a spam report.
                 $state = 'mixed_publication_scope';
             } else {
-                // Strict reads are not atomic writes. No server-advertised,
-                // authenticated atomic mutation/delivery contract exists yet.
-                // Never fall back to the legacy numerical ADD or enqueue a
-                // stale client-side OR mask. Keep this explicit until #68 can
-                // negotiate an actual server capability and reconcile outcomes.
-                $state = 'atomic_write_unavailable';
+                if (!self::atomicDeliveryEnabled() || !ApiClient::supportsAtomicFlagMerge($permissions)) {
+                    $state = 'atomic_write_unavailable';
+                } elseif (microtime(true) - $started >= self::MAX_LOOKUP_SECONDS) {
+                    $state = 'lookup_budget_exhausted';
+                } else {
+                    $state = self::deliverAtomic($client, $permissions, $ip, $explicit);
+                }
             }
             $results[$ip] = $state;
             $decisions[$id] = $state;
             self::recordState($id, $originalSource, $state);
         }
         return $decisions;
+    }
+
+    public static function atomicDeliveryEnabled(): bool
+    {
+        return get_option('tornevall_dnsbl_enable_atomic_comment_reports', '0') === '1';
+    }
+
+    /**
+     * Durable per-site address identity. Never persist raw addresses, tokens,
+     * or comment content in the delivery ledger. A stable random site secret
+     * keeps address identities independent of rotating WordPress nonce salts.
+     */
+    private static function deliveryKey(string $ip): ?array
+    {
+        global $wpdb;
+        $secret = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::DELIVERY_SECRET_OPTION));
+        if ($wpdb->last_error !== '') {
+            return null;
+        }
+        if ($secret === null) {
+            try {
+                $wpdb->query($wpdb->prepare(
+                    "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+                    self::DELIVERY_SECRET_OPTION, bin2hex(random_bytes(32))
+                ));
+            } catch (\Throwable $error) {
+                return null;
+            }
+            $secret = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::DELIVERY_SECRET_OPTION));
+        }
+        if (!is_string($secret) || !preg_match('/^[a-f0-9]{64}$/D', $secret)) {
+            return null;
+        }
+        $packed = inet_pton($ip);
+        if ($packed === false) {
+            return null;
+        }
+        return [
+            'name' => 'tornevall_dnsbl_comment_delivery_' . hash_hmac('sha256', $packed, $secret),
+            'credential' => hash_hmac('sha256', Plugin::toolsBaseUrl() . '|' . Plugin::apiToken(), $secret),
+        ];
+    }
+
+    /**
+     * Compare-and-swap the non-autoloaded option row. A durable claim precedes
+     * every attempt. Read the DB row directly so a stale persistent object
+     * cache cannot make two concurrent moderators believe they own a retry.
+     */
+    private static function replaceDelivery(string $name, string $previous, array $next): bool
+    {
+        global $wpdb;
+        $updated = $wpdb->query($wpdb->prepare(
+            "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND BINARY option_value = %s",
+            wp_json_encode($next), $name, $previous
+        ));
+        if ($updated === 1) {
+            wp_cache_delete($name, 'options');
+        }
+        return $updated === 1;
+    }
+
+    private static function deliverAtomic(ApiClient $client, array $permissions, string $ip, bool $explicit): string
+    {
+        global $wpdb;
+        if (!$client->matchesConfiguredEndpoint()) {
+            return 'delivery_unavailable';
+        }
+        $identity = self::deliveryKey($ip);
+        if ($identity === null) {
+            return 'delivery_unavailable';
+        }
+        $name = $identity['name'];
+        $raw = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name));
+        if ($wpdb->last_error !== '') {
+            return 'delivery_unavailable';
+        }
+        if ($raw === null) {
+            $claim = ['id' => wp_generate_uuid4(), 'credential' => $identity['credential'],
+                'state' => 'atomic_sending', 'attempts' => 1, 'time' => time()];
+            $claimRaw = wp_json_encode($claim);
+            if (!is_string($claimRaw) || $wpdb->query($wpdb->prepare(
+                "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+                $name, $claimRaw
+            )) !== 1) {
+                // Another request may have acquired the address. Do not send.
+                return 'atomic_unconfirmed';
+            }
+            // Verify our durable exact claim before sending, even if a
+            // concurrent insert hit the option's unique constraint.
+            $observed = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name));
+            if ($observed !== $claimRaw) {
+                return 'atomic_unconfirmed';
+            }
+        } else {
+            $record = is_string($raw) ? json_decode($raw, true) : null;
+            if (!is_array($record) || !is_string($record['id'] ?? null)
+                || !preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $record['id'])
+                || !is_string($record['credential'] ?? null)
+                || !hash_equals($identity['credential'], $record['credential'])
+                || !is_int($record['attempts'] ?? null) || $record['attempts'] < 1
+                || !is_int($record['time'] ?? null)
+                || !is_string($record['state'] ?? null)) {
+                // A credential change, corrupt ledger or unknown delivery does
+                // not authorize creating a replacement request ID.
+                return 'atomic_unconfirmed';
+            }
+            if ($record['state'] !== 'atomic_retryable') {
+                return in_array($record['state'], [
+                    'atomic_already_present', 'atomic_rejected',
+                    'atomic_delivery_failed', 'atomic_processing', 'atomic_dry_run',
+                ], true) ? $record['state'] : ($record['state'] === 'atomic_applied' ? 'atomic_previously_applied' : 'atomic_unconfirmed');
+            }
+            if (!$explicit || $record['attempts'] >= self::MAX_DELIVERY_ATTEMPTS
+                || time() < $record['time'] + 60 * $record['attempts']) {
+                return 'atomic_retryable';
+            }
+            $claim = $record;
+            $claim['state'] = 'atomic_sending';
+            $claim['attempts']++;
+            $claim['time'] = time();
+            $claimRaw = wp_json_encode($claim);
+            if (!is_string($claimRaw) || !self::replaceDelivery($name, $raw, $claim)) {
+                return 'atomic_unconfirmed';
+            }
+        }
+
+        // Only send while the same local configuration still applies.
+        if (!self::atomicDeliveryEnabled() || !$client->matchesConfiguredEndpoint() || Plugin::isDevModeEnabled()
+            || Plugin::isToolsDevMode() || Plugin::isFrontendDryRunEnabled()) {
+            $state = 'atomic_delivery_failed';
+        } else {
+            try {
+                $response = $client->mergeCommentAbuseFlag($ip, $claim['id'], $permissions);
+                $state = self::atomicOutcome($response, $claim['id'], $claim['attempts']);
+            } catch (\Throwable $error) {
+                $state = 'atomic_unconfirmed';
+            }
+        }
+        $final = $claim;
+        $final['state'] = $state;
+        $final['time'] = time();
+        // A crash/DB failure leaves a sending claim, never an automatic retry.
+        return self::replaceDelivery($name, $claimRaw, $final) ? $state : 'atomic_unconfirmed';
+    }
+
+    private static function atomicOutcome(array $response, string $requestId, int $attempt): string
+    {
+        $body = $response['body'] ?? null;
+        $status = $response['status'] ?? null;
+        if (!is_array($body) || ($body['mutation_mode'] ?? null) !== 'merge_flags'
+            || ($body['request_id'] ?? null) !== $requestId
+            || !is_bool($body['ok'] ?? null) || !is_bool($body['retryable'] ?? null)) {
+            return 'atomic_unconfirmed';
+        }
+        $outcome = $body['outcome'] ?? null;
+        if ($status === 200 && $body['ok'] === true && $body['retryable'] === false) {
+            if (($body['verified'] ?? null) === true && ($body['dry_run'] ?? null) === false
+                && in_array($outcome, ['applied', 'already_present'], true)) {
+                return $outcome === 'applied' ? 'atomic_applied' : 'atomic_already_present';
+            }
+            if ($outcome === 'dry_run' && ($body['verified'] ?? null) === false) {
+                return 'atomic_dry_run';
+            }
+        }
+        if ($status === 202 && $body['ok'] === false && $body['retryable'] === false && $outcome === 'processing') {
+            return 'atomic_processing';
+        }
+        if ($status === 503 && $body['ok'] === false && $outcome === 'unavailable') {
+            return $body['retryable'] === true && $attempt < self::MAX_DELIVERY_ATTEMPTS
+                ? 'atomic_retryable' : 'atomic_delivery_failed';
+        }
+        if (in_array($status, [401, 403, 409, 422], true) && $body['ok'] === false
+            && $body['retryable'] === false && $outcome === 'rejected') {
+            return 'atomic_rejected';
+        }
+        // Unconfirmed, malformed, timed-out, legacy and mismatched responses
+        // are not evidence of failure. Never replay under any request ID.
+        return 'atomic_unconfirmed';
     }
 
     /**
@@ -541,7 +724,7 @@ class CommentSpamReporter
 
     private static function isPendingState(string $state): bool
     {
-        return in_array($state, ['queued_unconfirmed', 'recently_queued'], true);
+        return in_array($state, ['queued_unconfirmed', 'recently_queued', 'atomic_processing', 'atomic_unconfirmed'], true);
     }
 
     private static function canModerateComments(): bool
@@ -573,12 +756,12 @@ class CommentSpamReporter
         if (!self::explicitReportsEnabled() || !self::canModerateComments()
             || !current_user_can('edit_comment', $id) || $comment->comment_approved !== 'spam'
             || self::eligibleIp($comment) === '' || self::reportingBlockReason() !== ''
-            || self::reportState($id) === 'already_classified') {
+            || in_array(self::reportState($id), ['already_classified', 'atomic_applied', 'atomic_already_present', 'atomic_previously_applied'], true)) {
             return $actions;
         }
         $label = self::isPendingState(self::reportState($id))
             ? __('Check DNSBL report status', 'tornevall-networks-dnsbl-implementation')
-            : __('Check DNSBL report eligibility', 'tornevall-networks-dnsbl-implementation');
+            : (self::atomicDeliveryEnabled() ? __('Send/check DNSBL report', 'tornevall-networks-dnsbl-implementation') : __('Check DNSBL report eligibility', 'tornevall-networks-dnsbl-implementation'));
         $url = wp_nonce_url(add_query_arg(['action' => self::EXPLICIT_ACTION, 'comment_id' => $id],
             admin_url('admin-post.php')), self::EXPLICIT_ACTION . '_' . $id);
         $actions[self::EXPLICIT_ACTION] = '<a href="' . esc_url($url) . '">' . esc_html($label) . '</a>';
@@ -589,7 +772,9 @@ class CommentSpamReporter
     {
         if (self::explicitReportsEnabled() && self::canModerateComments()
             && self::reportingBlockReason() === '') {
-            $actions[self::EXPLICIT_ACTION] = __('Check DNSBL report eligibility (spam only)', 'tornevall-networks-dnsbl-implementation');
+            $actions[self::EXPLICIT_ACTION] = self::atomicDeliveryEnabled()
+                ? __('Send/check DNSBL reports (spam only)', 'tornevall-networks-dnsbl-implementation')
+                : __('Check DNSBL report eligibility (spam only)', 'tornevall-networks-dnsbl-implementation');
         }
         return $actions;
     }
@@ -624,15 +809,23 @@ class CommentSpamReporter
     {
         $ids = array_values(array_unique(array_filter(array_map('absint', array_filter($ids, 'is_scalar')))));
         $selected = array_slice($ids, 0, self::MAX_EXPLICIT_COMMENTS);
-        $counts = ['already' => 0, 'pending' => 0, 'failed' => 0, 'unavailable' => 0, 'skipped' => count($ids) - count($selected)];
+        $counts = ['applied' => 0, 'already' => 0, 'previous' => 0, 'retryable' => 0, 'delivery_failed' => 0, 'pending' => 0, 'failed' => 0, 'unavailable' => 0, 'skipped' => count($ids) - count($selected)];
         if (self::reportingBlockReason() !== '') {
             $counts['skipped'] += count($selected);
         } else {
             $decisions = self::processCandidates(array_fill_keys($selected, 'explicit_moderator'), true);
             foreach ($selected as $id) {
                 $state = $decisions[$id] ?? 'permission_unavailable';
-                if ($state === 'already_classified') {
+                if ($state === 'atomic_applied') {
+                    ++$counts['applied'];
+                } elseif (in_array($state, ['already_classified', 'atomic_already_present'], true)) {
                     ++$counts['already'];
+                } elseif ($state === 'atomic_previously_applied') {
+                    ++$counts['previous'];
+                } elseif ($state === 'atomic_retryable') {
+                    ++$counts['retryable'];
+                } elseif (in_array($state, ['atomic_rejected', 'atomic_delivery_failed', 'atomic_dry_run', 'delivery_unavailable'], true)) {
+                    ++$counts['delivery_failed'];
                 } elseif (self::isPendingState($state)) {
                     ++$counts['pending'];
                 } elseif ($state === 'lookup_unavailable') {
@@ -674,9 +867,9 @@ class CommentSpamReporter
             return;
         }
         delete_transient($cacheKey);
-        /* translators: 1: Already listed, 2: Pending, 3: Lookup failed, 4: Atomic writes unavailable, 5: Skipped. */
-        $message = sprintf(__('DNSBL selected comments: %1$d already listed, %2$d pending, %3$d strict lookup failed, %4$d atomic writes unavailable, %5$d skipped. No new reports were sent. Select up to 50 comments per action.', 'tornevall-networks-dnsbl-implementation'),
-            $counts['already'], $counts['pending'], $counts['failed'], $counts['unavailable'] ?? 0, $counts['skipped']);
+        /* translators: 1: Applied, 2: Already listed, 3: Previously verified, 4: Pending, 5: Retryable, 6: Delivery failed, 7: Strict lookup failed, 8: Atomic writes unavailable, 9: Skipped. */
+        $message = sprintf(__('DNSBL selected comments: %1$d verified applied, %2$d already listed, %3$d previously verified (not resent), %4$d pending/unconfirmed, %5$d retryable, %6$d delivery not confirmed or rejected, %7$d strict lookup failed, %8$d atomic writes unavailable, %9$d skipped. Pending is not successful delivery. Select up to 50 comments per action.', 'tornevall-networks-dnsbl-implementation'),
+            $counts['applied'] ?? 0, $counts['already'], $counts['previous'] ?? 0, $counts['pending'], $counts['retryable'] ?? 0, $counts['delivery_failed'] ?? 0, $counts['failed'], $counts['unavailable'] ?? 0, $counts['skipped']);
         echo '<div class="notice notice-info is-dismissible"><p>' . esc_html($message) . '</p></div>';
     }
 
@@ -704,10 +897,18 @@ class CommentSpamReporter
         }
         if (self::explicitReportsEnabled() && $comment->comment_approved === 'spam') {
             $state = self::reportState($id);
-            if ($state === 'already_classified') {
-                $label = __('Already listed: web-abuse flag', 'tornevall-networks-dnsbl-implementation');
+            if ($state === 'atomic_applied') {
+                $label = __('Verified atomic delivery: web-abuse flag applied.', 'tornevall-networks-dnsbl-implementation');
+            } elseif (in_array($state, ['already_classified', 'atomic_already_present', 'atomic_previously_applied'], true)) {
+                $label = $state === 'atomic_previously_applied'
+                    ? __('Previously verified atomic delivery; not resent.', 'tornevall-networks-dnsbl-implementation')
+                    : __('Already listed: web-abuse flag', 'tornevall-networks-dnsbl-implementation');
             } elseif (self::isPendingState($state)) {
                 $label = __('Pending: delivery unconfirmed; check status rather than resend.', 'tornevall-networks-dnsbl-implementation');
+            } elseif ($state === 'atomic_retryable') {
+                $label = __('Definitive retryable failure: retry explicitly after the backoff.', 'tornevall-networks-dnsbl-implementation');
+            } elseif (in_array($state, ['atomic_rejected', 'atomic_delivery_failed', 'atomic_dry_run', 'delivery_unavailable'], true)) {
+                $label = __('No confirmed delivery: rejected, unavailable or dry-run.', 'tornevall-networks-dnsbl-implementation');
             } elseif ($state === 'atomic_write_unavailable') {
                 $label = __('No report sent: atomic server-side delivery is unavailable.', 'tornevall-networks-dnsbl-implementation');
             } elseif ($state === 'lookup_unavailable') {
@@ -788,7 +989,10 @@ class CommentSpamReporter
         if (empty($permissions['is_active']) || empty($permissions['can_add'])) {
             return $akismet . ' ' . __('Reporting requires an active token with add permission.', 'tornevall-networks-dnsbl-implementation');
         }
-        return $akismet . ' ' . __('The token permits add operations, but new comment reports are paused until atomic delivery is available. Strict lookup can only verify existing flags.', 'tornevall-networks-dnsbl-implementation');
+        if (!self::atomicDeliveryEnabled() || !ApiClient::supportsAtomicFlagMerge($permissions)) {
+            return $akismet . ' ' . __('New comment reports are paused: enable atomic delivery only when the server advertises the required capability.', 'tornevall-networks-dnsbl-implementation');
+        }
+        return $akismet . ' ' . __('Atomic comment reporting is enabled. Every write is checked against the live capability and durable request identity.', 'tornevall-networks-dnsbl-implementation');
     }
 
     public static function lastStatusLabel(): string
@@ -810,6 +1014,16 @@ class CommentSpamReporter
             'protected_or_unverified' => __('skipped: protected or unverified address', 'tornevall-networks-dnsbl-implementation'),
             'permission_unavailable' => __('skipped: add permission unavailable', 'tornevall-networks-dnsbl-implementation'),
             'mixed_publication_scope' => __('not queued: existing flags require separate fraud or commerce scope handling', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_applied' => __('verified atomic report applied', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_previously_applied' => __('previous atomic delivery verified; not resent', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_already_present' => __('atomic report verified already present', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_processing' => __('pending: server processing; read-only reconciliation', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_unconfirmed' => __('unconfirmed delivery: do not resend', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_retryable' => __('definitive retryable failure; explicit retry after backoff only', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_rejected' => __('rejected: no new request identity', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_delivery_failed' => __('unavailable: no automatic retry', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_dry_run' => __('dry-run only: no confirmed write', 'tornevall-networks-dnsbl-implementation'),
+            'delivery_unavailable' => __('local delivery ledger unavailable; not sent', 'tornevall-networks-dnsbl-implementation'),
             'atomic_write_unavailable' => __('not sent: atomic server-side delivery unavailable', 'tornevall-networks-dnsbl-implementation'),
             'lookup_unavailable' => __('not sent: strict lookup could not verify current flags', 'tornevall-networks-dnsbl-implementation'),
             'lookup_budget_exhausted' => __('not queued: request lookup budget exhausted', 'tornevall-networks-dnsbl-implementation'),
