@@ -4,12 +4,17 @@ All notable changes to the DNSBL plugin should be documented in this file.
 
 ## 3.2.0 - Unreleased
 
+### Maintenance
+- Run the stable-line standalone deprecated-flag regression separately from the production plugin scan; exclude development-only test harnesses and prevent direct web execution. [#63](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/63)
+- Configure daily Actions updates on 3.1 and grouped default-branch security updates. Security fixes proposed on master must be reviewed and carried back to 3.1 before subsequent forward synchronization. Add private vulnerability reporting guidance. [#63](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/63)
+
 ### Added
 - Added an opt-in commerce fraud event layer for WooCommerce payment integrations, including initial Klarna Payments, Kustom Checkout, current Resurs Merchant API signals, legacy Resurs compatibility hooks and custom integrations.
 - Added the administrator-only **Commerce hooks** page with detected integrations, recent normalized events and a development-only ADD / UPDATE / REMOVE sandbox.
 - Added a provider-agnostic event model so additional WooCommerce payment gateways and fraud providers can be integrated without coupling the write core to one gateway.
 - Added direct Tornevall Tools account pairing for DNSBL credentials, including existing-token rotation, separate site-token creation and non-admin copies of selected admin-token permissions.
 - Added the optional server-side `tornevall_dnsbl_managed_api_token` bridge so Tornevall Tools for WordPress can supply a managed fallback credential without duplicating DNSBL functionality.
+- Added handling for both empty and previously nonexistent legacy Tools-token options, so fresh installations can consume a managed credential as the final fallback.
 
 ### Changed
 - Normalized the internal WooCommerce trait filenames from the incorrect `woo-commerce-*` prefix to `woocommerce-*` and updated the loader references accordingly.
@@ -18,6 +23,10 @@ All notable changes to the DNSBL plugin should be documented in this file.
 - Pending and review states are recorded without being published as confirmed fraud, and removal requires a matching locally owned source/order/payment reference.
 - Ordinary payment rejection is not automatically classified as fraud unless an explicit fraud signal or trusted classifier confirms it.
 - Pairing device codes remain short-lived and server-side, authorization redirects are restricted to HTTPS on the configured Tools host, and explicit DNSBL plugin credentials keep priority over managed fallback credentials.
+- Managed credentials are resolved server-side only and are not rendered into browser markup, JavaScript, diagnostics or logs by the bridge.
+
+### Fixed
+- Deprecated DNSBL bit 1 (`FREE_SLOT_1_PREVIOUSLY_REPORTED`) is no longer offered as a WordPress trigger flag, and legacy saved selections are normalized away without changing `IP_CONFIRMED` on bit 2 or the internal legacy response map.
 
 ## 3.1.6 - Unreleased
 

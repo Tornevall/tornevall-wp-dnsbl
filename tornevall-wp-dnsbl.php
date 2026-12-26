@@ -38,6 +38,7 @@ foreach ([
     'includes/class-dnsbl-woocommerce.php',
     'includes/class-dnsbl-commerce-fraud.php',
     'includes/class-dnsbl-woocommerce-gateway-observer.php',
+    'includes/class-dnsbl-deprecated-flag-guard.php',
     'includes/dnsbl-utils.php',
     'includes/dnsbl-migrations.php',
     'includes/dnsbl-bootstrap.php',
@@ -63,3 +64,4 @@ tornevall_dnsbl_register_hooks();
 \Tornevall\Networks\DNSBL\WooCommerce::registerHooks();
 \Tornevall\Networks\DNSBL\CommerceFraud::registerHooks();
 \Tornevall\Networks\DNSBL\WooCommerceGatewayObserver::registerHooks();
+\Tornevall\Networks\DNSBL\DeprecatedFlagGuard::registerHooks();
