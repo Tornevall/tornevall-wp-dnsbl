@@ -1,0 +1,22 @@
+version: 2
+
+updates:
+  # Default-branch security fixes must be carried back into 3.1.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 0
+    groups:
+      actions_security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # Routine updates follow the stable branch and its existing forward sync.
+  - package-ecosystem: github-actions
+    directory: "/"
+    target-branch: "3.1"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 10
