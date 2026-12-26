@@ -17,6 +17,7 @@ All notable changes to the DNSBL plugin should be documented in this file.
 - Managed credentials are resolved server-side only and are not rendered into browser markup, JavaScript, diagnostics or logs by the bridge.
 
 ### Fixed
+- Replace the generic spam-transition report hook with separately opted-in positive Akismet and explicit moderator decisions, stored public-IP origin confirmation, active add-permission checks, prior-mask preservation and unconfirmed queue status. [#66](https://github.com/Tornevall/tornevall-wp-dnsbl/issues/66)
 - Deprecated DNSBL bit 1 (`FREE_SLOT_1_PREVIOUSLY_REPORTED`) is no longer offered as a WordPress trigger flag, and legacy saved selections are normalized away without changing `IP_CONFIRMED` on bit 2 or the internal legacy response map.
 
 ## 3.1.6 - 2026-08-19

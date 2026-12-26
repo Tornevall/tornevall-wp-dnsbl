@@ -205,6 +205,8 @@ class Admin
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_tools_mode', ['sanitize_callback' => [self::class, 'sanitizeToolsMode']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_write_token', ['sanitize_callback' => [self::class, 'sanitizeDnsblWriteToken']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_auto_report_spam', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
+        register_setting('dnsblOptions-group', 'tornevall_dnsbl_report_manual_spam', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
+        register_setting('dnsblOptions-group', 'tornevall_dnsbl_confirm_spam_origin', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_turnstile_enabled', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_turnstile_site_key', ['sanitize_callback' => 'sanitize_text_field']);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_turnstile_secret_key', ['sanitize_callback' => 'sanitize_text_field']);
@@ -639,7 +641,7 @@ class Admin
         $apiToken = Plugin::apiToken();
         $toolsMode = Plugin::canonicalToolsMode(get_option('tornevall_dnsbl_tools_mode'));
         $apiTokenSet = $apiToken !== '';
-        $autoReportSpam = Plugin::autoReportSpamEnabled();
+        $autoReportSpam = get_option('tornevall_dnsbl_auto_report_spam', '0') === '1';
         $turnstileEnabled = get_option('tornevall_dnsbl_comment_turnstile_enabled') === '1';
         $turnstileSiteKey = Plugin::commentTurnstileSiteKey();
         $turnstileSecretKey = Plugin::commentTurnstileSecretKey();
@@ -1026,10 +1028,28 @@ class Admin
                         </div>
                         <?php self::renderCheckboxRow(
                                 'tornevall_dnsbl_auto_report_spam',
-                                __('Auto-report detected spam IPs via DNSBL / Tools API token', 'tornevall-networks-dnsbl-implementation'),
-                                __('When a DNSBL / Tools API token with DNSBL write access is configured and a comment is marked as spam by DNSBL or Akismet, the IP is queued for addition to the DNSBL. Operations are batched and sent in bulk at the end of the request.', 'tornevall-networks-dnsbl-implementation'),
+                                __('Report verified Akismet spam verdicts', 'tornevall-networks-dnsbl-implementation'),
+                                __('Queue web-abuse bit 64 only for saved comments with a fresh positive Akismet verdict. A DNSBL hit alone never triggers a report.', 'tornevall-networks-dnsbl-implementation'),
                                 $autoReportSpam
+                        );
+                        self::renderCheckboxRow(
+                                'tornevall_dnsbl_report_manual_spam',
+                                __('Report native WordPress spam moderation actions', 'tornevall-networks-dnsbl-implementation'),
+                                __('Queue public commenter IPs when an authorized moderator explicitly marks a comment as spam through the WordPress comments screen. Akismet is not required.', 'tornevall-networks-dnsbl-implementation'),
+                                get_option('tornevall_dnsbl_report_manual_spam', '0') === '1'
+                        );
+                        self::renderCheckboxRow(
+                                'tornevall_dnsbl_confirm_spam_origin',
+                                __('Confirm trusted stored commenter IPs', 'tornevall-networks-dnsbl-implementation'),
+                                __('Before enabling either reporting mode, verify that WordPress stores the real client IP and whitelist server, proxy and protected networks. Reports send the stored public IP and reputation classification to Tornevall Tools for DNS publication, not the comment text, name, email or URL. No writes in development or frontend dry-run mode.', 'tornevall-networks-dnsbl-implementation'),
+                                CommentSpamReporter::originConfirmed()
                         ); ?>
+                        <p class="description">
+                            <?php echo esc_html(CommentSpamReporter::settingsStatus($tokenPermissionSummary)); ?>
+                        </p>
+                        <p class="description">
+                            <?php echo esc_html(CommentSpamReporter::lastStatusLabel()); ?>
+                        </p>
                     </div>
                 </div>
 

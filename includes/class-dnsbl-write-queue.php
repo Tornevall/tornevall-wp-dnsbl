@@ -97,7 +97,8 @@ class WriteQueue
                     $op['ip'],
                     $op['bitmask'],
                     $op['publication_type'] ?? 'dnsbl',
-                    $op['ttl'] ?? 300
+                    $op['ttl'] ?? 300,
+                    ['omit_site_source' => !empty($op['omit_site_source'])]
                 );
             } elseif ($action === 'delete') {
                 $result = $client->removeIp(
@@ -118,7 +119,12 @@ class WriteQueue
             return ['ok' => (bool)$result['ok'], 'result' => $result];
         }
 
-        $result = $client->bulkOperation($operations);
+        // A privacy-sensitive operation must not inherit site-name or URL metadata.
+        $omitSiteSource = false;
+        foreach ($operations as $operation) {
+            $omitSiteSource = $omitSiteSource || !empty($operation['omit_site_source']);
+        }
+        $result = $client->bulkOperation($operations, ['omit_site_source' => $omitSiteSource]);
 
         return ['ok' => (bool)$result['ok'], 'result' => $result];
     }
@@ -129,7 +135,7 @@ class WriteQueue
      * Upgrade-only is enforced server-side: the new bitmask must be strictly
      * greater than the current DNS value for the IP.
      */
-    public function queueAdd(string $ip, int $bitmask, string $publicationType = 'dnsbl', int $ttl = 300): void
+    public function queueAdd(string $ip, int $bitmask, string $publicationType = 'dnsbl', int $ttl = 300, bool $omitSiteSource = false): void
     {
         if (!$this->isValidIp($ip) || $bitmask <= 0) {
             return;
@@ -141,6 +147,7 @@ class WriteQueue
             'bitmask' => $bitmask,
             'publication_type' => $publicationType,
             'ttl' => max(300, $ttl),
+            'omit_site_source' => $omitSiteSource,
         ]);
     }
 

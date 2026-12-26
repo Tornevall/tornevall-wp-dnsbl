@@ -62,6 +62,8 @@ Technical telemetry details are also documented in `TELEMETRY.md` in the plugin 
 
 The installation creates a cache table in the WordPress database. This reduces repeated DNS lookups and helps avoid unnecessary load against blacklist services. Both blacklisted and non-listed lookups are cached. The default cache lifetime is 600 seconds and the cleanup interval is 300 seconds.
 
+Optional comment spam reporting can queue verified Akismet spam verdicts or explicit WordPress Mark as spam actions through an active Tools token with add permission. Both modes are separate opt-ins, with an additional confirmation that stored commenter IPs represent real clients and that proxy, server and protected networks are whitelisted. Only stored public IP and reputation classification are used; a DNSBL hit alone never triggers a report. A queued status is not a delivery confirmation.
+
 The plugin also supports a safe IP whitelist. Whitelisted IP addresses are still checked and can appear in statistics, but they are not blocked, redirected or marked as spam. When possible, the activating visitor IP is seeded into that whitelist automatically during first-time setup.
 
 If the database schema becomes out of sync after an upgrade or a manual source-based install, deactivate and reactivate the plugin to recreate the required tables.

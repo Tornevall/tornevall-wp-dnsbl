@@ -74,18 +74,20 @@ class ApiClient
             $payload['dry_run'] = true;
         }
 
-        return $this->apiRequest('/api/dnsbl/records/add', $payload);
+        return $this->apiRequest('/api/dnsbl/records/add', $payload, null, empty($options['omit_site_source']));
     }
 
     /**
      * @param array<string,mixed> $payload
      * @return array{ok:bool, status:int, body:array, error:string|null}
      */
-    private function apiRequest(string $path, array $payload, ?int $timeout = null): array
+    private function apiRequest(string $path, array $payload, ?int $timeout = null, bool $includeSiteSource = true): array
     {
         $url = $this->baseUrl . $path;
         $timeoutSeconds = $timeout !== null ? max(1, (int)$timeout) : $this->timeout;
-        $payload = $this->withSourceMetadata($payload);
+        if ($includeSiteSource) {
+            $payload = $this->withSourceMetadata($payload);
+        }
 
         $args = [
             'method' => 'POST',
@@ -381,7 +383,7 @@ class ApiClient
             $payload['dry_run'] = true;
         }
 
-        return $this->apiRequest('/api/dnsbl/records/bulk', $payload);
+        return $this->apiRequest('/api/dnsbl/records/bulk', $payload, null, empty($options['omit_site_source']));
     }
 
     // ─── HTTP layer ───────────────────────────────────────────────────────────
@@ -538,11 +540,14 @@ class ApiClient
      *
      * @return array{ok:bool, status:int, body:array, error:string|null}
      */
-    public function checkIp(string $ip): array
+    public function checkIp(string $ip, array $options = []): array
     {
-        return $this->apiRequest('/api/dnsbl/check-ip', [
-            'ip' => $ip,
-        ], $this->checkTimeout);
+        $payload = ['ip' => $ip];
+        if (!empty($options['authoritative'])) {
+            $payload['authoritative'] = true;
+        }
+
+        return $this->apiRequest('/api/dnsbl/check-ip', $payload, $this->checkTimeout, empty($options['omit_site_source']));
     }
 }
 
