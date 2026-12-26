@@ -543,7 +543,9 @@ class ApiClient
     public function checkIp(string $ip, array $options = []): array
     {
         $payload = ['ip' => $ip];
-        if (!empty($options['authoritative'])) {
+        if (!empty($options['strict_authoritative'])) {
+            $payload['strict_authoritative'] = true;
+        } elseif (!empty($options['authoritative'])) {
             $payload['authoritative'] = true;
         }
 
