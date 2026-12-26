@@ -348,6 +348,13 @@ class CommentSpamReporter
 
             $previous = self::reportState((int)$id);
             $pending = self::isPendingState($previous);
+            $originalSource = $source;
+            if ($pending) {
+                $record = get_comment_meta($id, self::REPORT_META, true);
+                if (is_array($record) && in_array($record['source'] ?? '', ['moderator', 'explicit_moderator', 'akismet', 'akismet_recheck'], true)) {
+                    $originalSource = $record['source'];
+                }
+            }
             if ($previous === 'already_classified' || ($pending && !$explicit)) {
                 $decisions[$id] = $previous;
                 continue;
@@ -364,7 +371,7 @@ class CommentSpamReporter
             if (isset($results[$ip])) {
                 $state = $results[$ip];
                 if (!$pending || $state === 'already_classified') {
-                    self::recordState($id, $source, $state);
+                    self::recordState($id, $originalSource, $state);
                 }
                 $decisions[$id] = $state;
                 continue;
@@ -429,7 +436,7 @@ class CommentSpamReporter
             }
             $results[$ip] = $state;
             $decisions[$id] = $state;
-            self::recordState($id, $source, $state);
+            self::recordState($id, $originalSource, $state);
         }
         return $decisions;
     }
@@ -678,6 +685,17 @@ class CommentSpamReporter
                 $label = __('No report recorded.', 'tornevall-networks-dnsbl-implementation');
             }
             echo '<div>' . esc_html($label) . '</div>';
+            $record = get_comment_meta($id, self::REPORT_META, true);
+            $sources = [
+                'moderator' => __('Native WordPress moderation', 'tornevall-networks-dnsbl-implementation'),
+                'explicit_moderator' => __('Explicit moderator DNSBL report', 'tornevall-networks-dnsbl-implementation'),
+                'akismet' => __('Verified Akismet initial check', 'tornevall-networks-dnsbl-implementation'),
+                'akismet_recheck' => __('Verified Akismet recheck', 'tornevall-networks-dnsbl-implementation'),
+            ];
+            $storedSource = is_array($record) && is_string($record['source'] ?? null) ? $record['source'] : '';
+            if (isset($sources[$storedSource])) {
+                echo '<div class="description">' . esc_html($sources[$storedSource]) . '</div>';
+            }
         }
     }
 
