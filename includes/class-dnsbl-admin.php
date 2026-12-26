@@ -207,6 +207,8 @@ class Admin
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_auto_report_spam', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_report_manual_spam', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_confirm_spam_origin', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
+        register_setting('dnsblOptions-group', 'tornevall_dnsbl_explicit_comment_reports', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
+        register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_warnings', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_turnstile_enabled', ['sanitize_callback' => [self::class, 'sanitizeCheckbox']]);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_turnstile_site_key', ['sanitize_callback' => 'sanitize_text_field']);
         register_setting('dnsblOptions-group', 'tornevall_dnsbl_comment_turnstile_secret_key', ['sanitize_callback' => 'sanitize_text_field']);
@@ -1039,9 +1041,21 @@ class Admin
                                 get_option('tornevall_dnsbl_report_manual_spam', '0') === '1'
                         );
                         self::renderCheckboxRow(
+                                'tornevall_dnsbl_explicit_comment_reports',
+                                __('Enable explicit DNSBL comment report actions', 'tornevall-networks-dnsbl-implementation'),
+                                __('Allow authorized moderators to report already-spam comments individually or in a bounded bulk action, without changing their status. Pending reports are checked without resending.', 'tornevall-networks-dnsbl-implementation'),
+                                CommentSpamReporter::explicitReportsEnabled()
+                        );
+                        self::renderCheckboxRow(
+                                'tornevall_dnsbl_comment_warnings',
+                                __('Display cached DNSBL warnings in Comments', 'tornevall-networks-dnsbl-implementation'),
+                                __('Show current cached reputation for stored public commenter IPs against the selected flags. Missing or ambiguous cached results are shown as unknown. No lookup is made for each row and the comment status is not changed.', 'tornevall-networks-dnsbl-implementation'),
+                                get_option('tornevall_dnsbl_comment_warnings', '0') === '1'
+                        );
+                        self::renderCheckboxRow(
                                 'tornevall_dnsbl_confirm_spam_origin',
                                 __('Confirm trusted stored commenter IPs', 'tornevall-networks-dnsbl-implementation'),
-                                __('Before enabling either reporting mode, verify that WordPress stores the real client IP and whitelist server, proxy and protected networks. Reports send the stored public IP and reputation classification to Tornevall Tools for DNS publication, not the comment text, name, email or URL. No writes in development or frontend dry-run mode.', 'tornevall-networks-dnsbl-implementation'),
+                                __('Before enabling any reporting mode, verify that WordPress stores the real client IP and whitelist server, proxy and protected networks. Reports send the stored public IP and reputation classification to Tornevall Tools for DNS publication, not the comment text, name, email or URL. No writes in development or frontend dry-run mode.', 'tornevall-networks-dnsbl-implementation'),
                                 CommentSpamReporter::originConfirmed()
                         ); ?>
                         <p class="description">
