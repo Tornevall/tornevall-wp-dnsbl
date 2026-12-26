@@ -12,7 +12,7 @@ if (!defined('ABSPATH')) {
  * Akismet 5.7.2 and 5.7.3a16 record positive checks in akismet_history after
  * matching the saved comment. Rechecks record their own events; cron retries
  * can write the history before changing the status. Observe only new events,
- * and resolve the final saved status before enqueueing any write.
+ * and resolve the final saved status before checking reporting eligibility.
  */
 class CommentSpamReporter
 {
@@ -21,7 +21,6 @@ class CommentSpamReporter
     private const LAST_STATUS_OPTION = 'tornevall_dnsbl_spam_report_last_state';
     private const MAX_LOOKUPS = 20;
     private const MAX_LOOKUP_SECONDS = 8;
-    private const RECENT_QUEUE_TTL = 600;
     private const MAX_EXPLICIT_COMMENTS = 50;
     private const EXPLICIT_ACTION = 'tornevall_dnsbl_report_comment';
     private const NOTICE_QUERY = 'tornevall_dnsbl_report_notice';
@@ -317,8 +316,8 @@ class CommentSpamReporter
         $results = [];
         $lookups = 0;
         $started = microtime(true);
-        // Handle pending candidates first, so an unreported comment sharing the
-        // same stored address cannot enqueue another ADD in this batch.
+        // Handle pending candidates first so shared addresses remain pending
+        // unless an authoritative positive listing reconciles them.
         if ($explicit) {
             $pending = [];
             foreach ($candidates as $id => $source) {
@@ -407,10 +406,10 @@ class CommentSpamReporter
             }
 
             ++$lookups;
-            // The server's upgrade-only guard compares numeric masks, not bits.
-            // Never replace an unrelated flag or assume a failed lookup is clear.
-            $check = $client->checkIp($ip, ['authoritative' => true, 'omit_site_source' => true]);
-            $current = self::currentDnsblMask($check);
+            // Require explicit strict-response evidence. A legacy server may
+            // ignore the new request parameter and return ordinary lookup data.
+            $check = $client->checkIp($ip, ['strict_authoritative' => true, 'omit_site_source' => true]);
+            $current = self::currentDnsblMask($check, $ip);
             if ($current !== null && ($current & Integration::DEFAULT_WEB_ABUSE_BITMASK) !== 0) {
                 $state = 'already_classified';
             } elseif ($pending) {
@@ -425,14 +424,12 @@ class CommentSpamReporter
                 // Do not widen unrelated publication scope through a spam report.
                 $state = 'mixed_publication_scope';
             } else {
-                $mask = ($current | Integration::DEFAULT_WEB_ABUSE_BITMASK) & ~1;
-                // The queue's current transport does not confirm individual delivery.
-                // Do not store "reported" or pretend that enqueueing means publication.
-                WriteQueue::getInstance()->queueAdd($ip, $mask, 'dnsbl', 300, true);
-                // Suppress repeated decisions for the same address during DNS
-                // propagation without treating this marker as confirmed success.
-                set_transient($recentKey, 'queued', self::RECENT_QUEUE_TTL);
-                $state = 'queued_unconfirmed';
+                // Strict reads are not atomic writes. No server-advertised,
+                // authenticated atomic mutation/delivery contract exists yet.
+                // Never fall back to the legacy numerical ADD or enqueue a
+                // stale client-side OR mask. Keep this explicit until #68 can
+                // negotiate an actual server capability and reconcile outcomes.
+                $state = 'atomic_write_unavailable';
             }
             $results[$ip] = $state;
             $decisions[$id] = $state;
@@ -445,37 +442,75 @@ class CommentSpamReporter
      * Preserve the masks of both standard DNSBL zones only. Other zones
      * can have distinct publication owners; do not copy their flags.
      */
-    private static function currentDnsblMask(array $response): ?int
+    private static function currentDnsblMask(array $response, string $ip): ?int
     {
-        if (empty($response['ok']) || ($response['body']['ok'] ?? null) !== true
-            || !is_array($response['body']['lookup']['zones'] ?? null)) {
+        $body = $response['body'] ?? null;
+        $lookup = is_array($body) ? ($body['lookup'] ?? null) : null;
+        if (empty($response['ok']) || ($response['status'] ?? null) !== 200
+            || !is_array($body) || ($body['ok'] ?? null) !== true
+            || !is_string($body['ip'] ?? null) || !self::sameIp($body['ip'], $ip)
+            || !is_array($lookup) || ($lookup['lookup_mode'] ?? null) !== 'strict_authoritative'
+            || ($lookup['checked'] ?? null) !== true
+            || !is_bool($lookup['listed'] ?? null)
+            || ($lookup['status'] ?? null) !== ($lookup['listed'] ? 'listed' : 'unlisted')
+            || !is_array($lookup['zones'] ?? null)) {
             return null;
         }
+
+        $expected = [
+            'dnsbl.tornevall.org' => 'dnsbl',
+            'opm.tornevall.org' => 'dnsbl',
+            'bl.fraudbl.org' => 'fraudbl',
+            'ecom.fraudbl.org' => 'commerce',
+        ];
         $zones = [];
-        foreach ($response['body']['lookup']['zones'] as $entry) {
-            if (!is_array($entry) || !in_array($entry['zone'] ?? '', ['dnsbl.tornevall.org', 'opm.tornevall.org'], true)) {
-                continue;
+        $aggregate = 0;
+        foreach ($lookup['zones'] as $entry) {
+            if (!is_array($entry) || !is_string($entry['zone'] ?? null)) {
+                return null;
             }
+            $zone = $entry['zone'];
+            if (!isset($expected[$zone]) || isset($zones[$zone])
+                || ($entry['publication_type'] ?? null) !== $expected[$zone]
+                || ($entry['checked'] ?? null) !== true
+                || ($entry['checked_via'] ?? null) !== 'authoritative'
+                || !is_array($entry['records'] ?? null)) {
+                return null;
+            }
+
             $mask = $entry['bitmask'] ?? null;
             $listed = $entry['listed'] ?? null;
             if (!is_int($mask) || $mask < 0 || $mask > 255 || !is_bool($listed)
-                || ($listed && $mask === 0) || (!$listed && $mask !== 0)
-                || isset($zones[$entry['zone']])) {
+                || ($entry['status'] ?? null) !== ($listed ? 'listed' : 'unlisted')
+                || ($listed && ($mask === 0 || $entry['records'] === []))
+                || (!$listed && ($mask !== 0 || $entry['records'] !== []))) {
                 return null;
             }
-            $zones[$entry['zone']] = $mask;
+            // Validate that the explicit A-record evidence agrees with each mask.
+            $observed = 0;
+            foreach ($entry['records'] as $record) {
+                if (!is_string($record) || !preg_match('/^127\\.0\\.0\\.([1-9][0-9]{0,2})$/D', $record, $match)
+                    || (int)$match[1] > 255) {
+                    return null;
+                }
+                $observed |= (int)$match[1];
+            }
+            if ($observed !== $mask) {
+                return null;
+            }
+            $zones[$zone] = $mask;
+            $aggregate |= $mask;
         }
 
-        if (count($zones) !== 2) {
+        if (count($zones) !== count($expected)
+            || ($lookup['combined_bitmask'] ?? null) !== $aggregate
+            || $lookup['listed'] !== ($aggregate !== 0)) {
             return null;
         }
-        // Already-present is valid only when both published DNSBL zones carry
-        // the flag. Otherwise the existing combined mask needs a safe upgrade.
+        // Do not infer success from a flag present in only one standard zone.
         $combined = $zones['dnsbl.tornevall.org'] | $zones['opm.tornevall.org'];
         if (($combined & Integration::DEFAULT_WEB_ABUSE_BITMASK) !== 0
             && $zones['dnsbl.tornevall.org'] !== $zones['opm.tornevall.org']) {
-            // A difference between zones may be an in-progress publication.
-            // Avoid reporting a false success or attempting to overwrite it.
             return null;
         }
         return $combined;
@@ -543,7 +578,7 @@ class CommentSpamReporter
         }
         $label = self::isPendingState(self::reportState($id))
             ? __('Check DNSBL report status', 'tornevall-networks-dnsbl-implementation')
-            : __('Send DNSBL report', 'tornevall-networks-dnsbl-implementation');
+            : __('Check DNSBL report eligibility', 'tornevall-networks-dnsbl-implementation');
         $url = wp_nonce_url(add_query_arg(['action' => self::EXPLICIT_ACTION, 'comment_id' => $id],
             admin_url('admin-post.php')), self::EXPLICIT_ACTION . '_' . $id);
         $actions[self::EXPLICIT_ACTION] = '<a href="' . esc_url($url) . '">' . esc_html($label) . '</a>';
@@ -554,7 +589,7 @@ class CommentSpamReporter
     {
         if (self::explicitReportsEnabled() && self::canModerateComments()
             && self::reportingBlockReason() === '') {
-            $actions[self::EXPLICIT_ACTION] = __('Send DNSBL report (spam only)', 'tornevall-networks-dnsbl-implementation');
+            $actions[self::EXPLICIT_ACTION] = __('Check DNSBL report eligibility (spam only)', 'tornevall-networks-dnsbl-implementation');
         }
         return $actions;
     }
@@ -589,7 +624,7 @@ class CommentSpamReporter
     {
         $ids = array_values(array_unique(array_filter(array_map('absint', array_filter($ids, 'is_scalar')))));
         $selected = array_slice($ids, 0, self::MAX_EXPLICIT_COMMENTS);
-        $counts = ['accepted' => 0, 'already' => 0, 'pending' => 0, 'failed' => 0, 'skipped' => count($ids) - count($selected)];
+        $counts = ['already' => 0, 'pending' => 0, 'failed' => 0, 'unavailable' => 0, 'skipped' => count($ids) - count($selected)];
         if (self::reportingBlockReason() !== '') {
             $counts['skipped'] += count($selected);
         } else {
@@ -602,6 +637,8 @@ class CommentSpamReporter
                     ++$counts['pending'];
                 } elseif ($state === 'lookup_unavailable') {
                     ++$counts['failed'];
+                } elseif ($state === 'atomic_write_unavailable') {
+                    ++$counts['unavailable'];
                 } else {
                     ++$counts['skipped'];
                 }
@@ -637,9 +674,9 @@ class CommentSpamReporter
             return;
         }
         delete_transient($cacheKey);
-        /* translators: 1: Accepted, 2: Already listed, 3: Pending, 4: Lookup failed, 5: Skipped. */
-        $message = sprintf(__('DNSBL selected comments: %1$d accepted (individual delivery not yet supported), %2$d already listed, %3$d pending, %4$d lookup failed, %5$d skipped. Pending is not a successful report. Select up to 50 comments per action.', 'tornevall-networks-dnsbl-implementation'),
-            $counts['accepted'], $counts['already'], $counts['pending'], $counts['failed'], $counts['skipped']);
+        /* translators: 1: Already listed, 2: Pending, 3: Lookup failed, 4: Atomic writes unavailable, 5: Skipped. */
+        $message = sprintf(__('DNSBL selected comments: %1$d already listed, %2$d pending, %3$d strict lookup failed, %4$d atomic writes unavailable, %5$d skipped. No new reports were sent. Select up to 50 comments per action.', 'tornevall-networks-dnsbl-implementation'),
+            $counts['already'], $counts['pending'], $counts['failed'], $counts['unavailable'] ?? 0, $counts['skipped']);
         echo '<div class="notice notice-info is-dismissible"><p>' . esc_html($message) . '</p></div>';
     }
 
@@ -671,8 +708,10 @@ class CommentSpamReporter
                 $label = __('Already listed: web-abuse flag', 'tornevall-networks-dnsbl-implementation');
             } elseif (self::isPendingState($state)) {
                 $label = __('Pending: delivery unconfirmed; check status rather than resend.', 'tornevall-networks-dnsbl-implementation');
+            } elseif ($state === 'atomic_write_unavailable') {
+                $label = __('No report sent: atomic server-side delivery is unavailable.', 'tornevall-networks-dnsbl-implementation');
             } elseif ($state === 'lookup_unavailable') {
-                $label = __('Lookup failed; retry explicitly.', 'tornevall-networks-dnsbl-implementation');
+                $label = __('Strict lookup failed; retry explicitly.', 'tornevall-networks-dnsbl-implementation');
             } elseif (self::eligibleIp($comment) === '') {
                 $label = __('Reporting skipped: protected or unverified stored IP.', 'tornevall-networks-dnsbl-implementation');
             } elseif ($state === 'mixed_publication_scope') {
@@ -749,7 +788,7 @@ class CommentSpamReporter
         if (empty($permissions['is_active']) || empty($permissions['can_add'])) {
             return $akismet . ' ' . __('Reporting requires an active token with add permission.', 'tornevall-networks-dnsbl-implementation');
         }
-        return $akismet . ' ' . __('The configured token permits add operations.', 'tornevall-networks-dnsbl-implementation');
+        return $akismet . ' ' . __('The token permits add operations, but new comment reports are paused until atomic delivery is available. Strict lookup can only verify existing flags.', 'tornevall-networks-dnsbl-implementation');
     }
 
     public static function lastStatusLabel(): string
@@ -771,7 +810,8 @@ class CommentSpamReporter
             'protected_or_unverified' => __('skipped: protected or unverified address', 'tornevall-networks-dnsbl-implementation'),
             'permission_unavailable' => __('skipped: add permission unavailable', 'tornevall-networks-dnsbl-implementation'),
             'mixed_publication_scope' => __('not queued: existing flags require separate fraud or commerce scope handling', 'tornevall-networks-dnsbl-implementation'),
-            'lookup_unavailable' => __('not queued: current flags could not be verified', 'tornevall-networks-dnsbl-implementation'),
+            'atomic_write_unavailable' => __('not sent: atomic server-side delivery unavailable', 'tornevall-networks-dnsbl-implementation'),
+            'lookup_unavailable' => __('not sent: strict lookup could not verify current flags', 'tornevall-networks-dnsbl-implementation'),
             'lookup_budget_exhausted' => __('not queued: request lookup budget exhausted', 'tornevall-networks-dnsbl-implementation'),
         ];
         /* translators: 1: Spam decision source, 2: Reporting status, 3: Date and time. */
